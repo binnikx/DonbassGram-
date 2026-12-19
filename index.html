@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Веб-мессенджер Supabase</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { max-width: 760px; margin: 0 auto; padding: 20px; font: 16px system-ui, sans-serif; color: #202124; background: #f4f6f8; }
+    h1 { margin-top: 0; }
+    .panel, #chat { padding: 16px; background: white; border: 1px solid #e1e5e9; border-radius: 12px; margin-bottom: 16px; }
+    .row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+    input, button { font: inherit; padding: 10px; border: 1px solid #ccd2d8; border-radius: 8px; }
+    input[type="email"], input[type="password"], input[type="text"] { width: 100%; }
+    button { cursor: pointer; background: #1769e0; color: white; border: 0; white-space: nowrap; }
+    button.secondary { color: #202124; background: #e9edf2; }
+    button:disabled { opacity: .6; cursor: wait; }
+    #messages { height: 55vh; min-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .message { max-width: 90%; padding: 10px 12px; border-radius: 10px; background: #eef2f6; overflow-wrap: anywhere; }
+    .message.mine { align-self: flex-end; background: #dceaff; }
+    .meta { margin-bottom: 5px; color: #68717b; font-size: 12px; }
+    .message img, .message video { display: block; max-width: 100%; max-height: 360px; margin-top: 8px; border-radius: 8px; }
+    #status { color: #68717b; font-size: 14px; margin-top: 8px; }
+    #composer { display: none; }
+    @media (max-width: 520px) { body { padding: 12px; } .row { flex-wrap: wrap; } }
+  </style>
+</head>
+<body>
+  <h1>Веб-мессенджер</h1>
+
+  <section class="panel" id="auth">
+    <strong>Вход или регистрация</strong>
+    <div class="row">
+      <input id="email" type="email" placeholder="Email" autocomplete="email">
+      <input id="password" type="password" placeholder="Пароль" autocomplete="current-password">
+    </div>
+    <div class="row">
+      <button id="signIn">Войти</button>
+      <button id="signUp" class="secondary">Зарегистрироваться</button>
+    </div>
+    <div id="authStatus"></div>
+  </section>
+
+  <section id="chat" style="display:none">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <span id="userLabel"></span>
+      <button id="signOut" class="secondary">Выйти</button>
+    </div>
+    <hr>
+    <div id="messages" aria-live="polite"></div>
+    <form id="composer">
+      <div class="row">
+        <input id="text" type="text" maxlength="4000" placeholder="Напишите сообщение">
+        <button id="send" type="submit">Отправить</button>
+      </div>
+      <div class="row">
+        <input id="media" type="file" accept="image/*,video/*">
+      </div>
+    </form>
+    <div id="status"></div>
+  </section>
+
+  <script type="module">
+    import { createClient } from
+      'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+    const SUPABASE_URL = 'https://kbtdtnxzjjqiyefzysmp.supabase.co';
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtidGR0bnh6ampxaXllZnp5c21wIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc2NzMzMjAsImV4cCI6MjExMzI0OTMyMH0.58kumySHaONt0tbIPFtxPEVtFTyBvT-nIk8gxQYu4XQ';
+
+    const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const $(id) => document.getElementById(id);
+    let currentUser = null;
+    let channel = null;
+
+    function setStatus(msg) { $('status').textContent = msg; }
+    function setAuthStatus(msg) { $('authStatus').textContent = msg; }
+    function escapeHTML(v) {
+      return v.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function scrollToBottom() { $('messages').scrollTop = $('messages').scrollHeight; }
+
+    async function updateSession(session) {
+      currentUser = session?.user ?? null;
+      $('auth').style.display = currentUser ? 'none' : 'block';
+      $('chat').style.display = currentUser ? 'block' : 'none';
+      $('composer').style.display = currentUser ? 'block' : 'none';
+      if (!currentUser) { if (channel) { await supabase.removeChannel(channel); channel = null; } $('messages').replaceChildren(); return; }
+      $('userLabel').textContent = currentUser.email ?? 'Вы вошли';
+      await loadMessages();
+      subscribeToMessages();
+    }
+
+    async function loadMessages() {
+      const { data, error } = await supabase
+        .from('messages').select('*').order('created_at', { ascending: true }).limit(100);
+      if (error) { setStatus('Ошибка загрузки: ' + error.message); return; }
+      $('messages').replaceChildren();
+      for (const m of data) renderMessage(m);
+      scrollToBottom();
+    }
+    function renderMessage(message) {
+      if ($(`message-${message.id}`)) return;
+      const article = document.createElement('article');
+      article.id = `message-${message.id}`;
+      article.className = 'message' + (message.user_id === currentUser?.id ? ' mine' : '');
+      const date = new Date(message.created_at).toLocaleString('ru-RU');
+      const text = message.content
+        ? `<div>${escapeHTML(message.content).replace(/\n/g, '<br>')}</div>`
+        : '';
+      let media = '';
+      if (message.media_url && message.media_type === 'image') {
+        media = `<img src="${escapeHTML(message.media_url)}" alt="Фото" loading="lazy">`;
+      } else if (message.media_url && message.media_type === 'video') {
+        media = `<video src="${escapeHTML(message.media_url)}" controls preload="metadata"></video>`;
+      }
+      article.innerHTML = `<div class="meta">${escapeHTML(message.user_id.slice(0, 8))} · ${date}</div>${text}${media}`;
+      $('messages').append(article);
+      scrollToBottom();
+    }
+
+    function subscribeToMessages() {
+      if (channel) supabase.removeChannel(channel);
+      channel = supabase
+        .channel('public-chat-messages')
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, ({ new: message }) => renderMessage(message))
+        .subscribe();
+    }
+
+    $('signIn').addEventListener('click', async () => {
+      const email = $('email').value.trim();
+      const password = $('password').value;
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
+      setAuthStatus(error ? error.message : '');
+    });
+
+    $('signUp').addEventListener('click', async () => {
+      const email = $('email').value.trim();
+      const password = $('password').value;
+      const { error } = await supabase.auth.signUp({ email, password });
+      setAuthStatus(error ? error.message : 'Проверьте почту и подтвердите регистрацию.');
+    });
+
+    $('signOut').addEventListener('click', async () => {
+      const { error } = await supabase.auth.signOut();
+      if (error) setStatus(error.message);
+    });
+
+    $('composer').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!currentUser) return;
+      const content = $('text').value.trim();
+      const file = $('media').files[0];
+      if (!content && !file) { setStatus('Введите текст или выберите фото/видео.'); return; }
+      if (file && !file.type.startsWith('image/') && !file.type.startsWith('video/')) { setStatus('Можно отправлять только фото и видео.'); return; }
+      if (file && file.size > 50 * 1024 * 1024) { setStatus('Максимальный размер файла — 50 МБ.'); return; }
+
+      $('send').disabled = true;
+      setStatus(file ? 'Загрузка файла…' : 'Отправка…');
+
+      try {
+        let mediaUrl = null, mediaType = null;
+        if (file) {
+          const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+          const path = `${currentUser.id}/${crypto.randomUUID()}-${safeName}`;
+          const { error: upErr } = await supabase.storage.from('chat-media').upload(path, file, { upsert: false });
+          if (upErr) throw upErr;
+          const { data } = supabase.storage.from('chat-media').getPublicUrl(path);
+          mediaUrl = data.publicUrl;
+          mediaType = file.type.startsWith('image/') ? 'image' : 'video';
+        }
+        const { error: insErr } = await supabase.from('messages').insert({
+          user_id: currentUser.id,
+          content: content || null,
+          media_url: mediaUrl,
+          media_type: mediaType
+        });
+        if (insErr) throw insErr;
+        $('text').value = '';
+        $('media').value = '';
+        setStatus('');
+      } catch (err) {
+        setStatus('Ошибка: ' + err.message);
+      } finally { $('send').disabled = false; }
+    });
+
+    const { data: { session } } = await supabase.auth.getSession();
+    await updateSession(session);
+    supabase.auth.onAuthStateChange((_event, session) => updateSession(session));
+  </script>
+</body>
+</html>
